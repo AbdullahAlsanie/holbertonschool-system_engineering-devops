@@ -1,0 +1,334 @@
+# Scale Up
+
+## Infrastructure Diagram
+
+```mermaid
+flowchart TB
+    User([User])
+    Internet((Internet))
+
+    subgraph LBCluster["Load Balancer Cluster - High Availability"]
+        LB1[Load Balancer 1<br/>HAProxy<br/>Active]
+        LB2[Load Balancer 2<br/>HAProxy<br/>Active]
+        LB1 <-.->|Cluster Heartbeat<br/>Health Checks| LB2
+    end
+
+    subgraph WebTier["Web Server Tier"]
+        Web1[Server 1<br/>Nginx<br/>Web Server Only]
+        Web2[Server 2<br/>Nginx<br/>Web Server Only]
+    end
+
+    subgraph AppTier["Application Server Tier"]
+        App1[Server 3<br/>Application Server Only<br/>Business Logic]
+        App2[Server 4<br/>Application Server Only<br/>Business Logic]
+    end
+
+    subgraph DBTier["Database Tier"]
+        DBServer[Server 5<br/>Database Only]
+        DBPrimary[(Primary MySQL<br/>Read/Write)]
+        DBReplica[(Replica MySQL<br/>Read Only)]
+
+        DBServer --> DBPrimary
+        DBServer --> DBReplica
+        DBPrimary -->|Replication| DBReplica
+    end
+
+    User -->|HTTPS Request| Internet
+    Internet --> LB1
+    Internet --> LB2
+    LB1 --> Web1
+    LB1 --> Web2
+    LB2 --> Web1
+    LB2 --> Web2
+    Web1 --> App1
+    Web1 --> App2
+    Web2 --> App1
+    Web2 --> App2
+    App1 --> DBPrimary
+    App1 --> DBReplica
+    App2 --> DBPrimary
+    App2 --> DBReplica
+```
+
+## Image URL
+[You can upload a screenshot of the above diagram to imgur and paste the link here]
+
+---
+
+## Why Are We Adding Each Element?
+
+### 1. Additional Server (Now 5 Servers Total)
+**Why added**: To enable complete component separation:
+- **Dedicated Resources**: Each tier gets its own server(s) with optimized hardware
+- **Better Performance**: No resource contention between different components
+- **Independent Scaling**: Scale each tier based on its specific needs
+- **Improved Reliability**: Failure in one tier doesn't directly impact other tiers
+
+**Previous Setup**: 3 servers, each running web + app + database (mixed components)
+**New Setup**: 5 servers with separated tiers (web, application, database)
+
+### 2. Load Balancer Cluster (HAProxy) - Second Load Balancer
+**Why added**: To eliminate the load balancer as a Single Point of Failure (SPOF):
+
+**High Availability Configuration**:
+- **Active-Active Setup**: Both load balancers handle traffic simultaneously
+- **Redundancy**: If one load balancer fails, the other continues serving traffic
+- **Cluster Communication**: Load balancers communicate via heartbeat to monitor each other's health
+- **Automatic Failover**: If one fails, traffic automatically routes to the surviving load balancer
+- **No Downtime**: Maintenance on one load balancer doesn't affect service availability
+
+**Implementation Methods**:
+- **DNS Round Robin**: Multiple A records point to both load balancers
+- **Floating IP/VIP**: Virtual IP address that moves between load balancers on failure
+- **Anycast**: Both load balancers advertise same IP address
+- **Keepalived/VRRP**: Common protocol for load balancer clustering
+
+**Benefits**:
+- **Eliminates SPOF**: No single component failure takes down the entire system
+- **Higher Capacity**: Combined capacity of both load balancers
+- **Zero-Downtime Maintenance**: Update load balancers one at a time
+- **Geographic Distribution**: Can place load balancers in different data centers
+
+### 3. Split Components with Dedicated Servers
+
+#### Web Server Tier (Servers 1-2)
+**Why separated**:
+- **Specialized Hardware**: Optimized for handling HTTP connections and serving static content
+- **High Network I/O**: Focus on network bandwidth and connection handling
+- **Horizontal Scaling**: Easily add more web servers as traffic increases
+- **Security**: Web servers are in DMZ, separate from application and database
+- **Caching**: Can optimize for static content caching and CDN integration
+
+**Resources Optimized For**:
+- High network bandwidth
+- Many concurrent connections
+- SSL/TLS termination
+- Static file serving
+
+#### Application Server Tier (Servers 3-4)
+**Why separated**:
+- **CPU-Intensive**: Optimized for processing business logic and computations
+- **Memory**: More RAM for application processes and caching
+- **Independent Scaling**: Scale based on business logic demands, not web traffic
+- **Code Deployment**: Update application code without affecting web or database tiers
+- **Security**: Application servers not directly exposed to internet
+
+**Resources Optimized For**:
+- High CPU power
+- Large memory capacity
+- Application-specific caching
+- Session management
+
+#### Database Server Tier (Server 5)
+**Why separated**:
+- **I/O Optimization**: Dedicated disk I/O for database operations
+- **Memory**: Large RAM for database caching and buffers
+- **Storage**: Optimized storage (SSDs, RAID) for database performance
+- **Security**: Database completely isolated from public internet
+- **Backup**: Easier to implement backup strategies
+- **Maintenance**: Database maintenance doesn't affect web/app tiers
+
+**Resources Optimized For**:
+- High-speed storage (NVMe SSDs)
+- Large memory for database cache
+- Optimized for read/write operations
+- Database-specific tuning
+
+---
+
+## Benefits of Split Components Architecture
+
+### 1. Performance Optimization
+
+**Specialized Hardware**:
+- **Web Servers**: High bandwidth network cards, moderate CPU/RAM
+- **Application Servers**: High CPU cores, large RAM
+- **Database Server**: Fast storage (SSDs), massive RAM, optimized I/O
+
+**Resource Allocation**:
+- Each tier gets resources tailored to its workload
+- No resource conflicts between components
+- Eliminate bottlenecks from shared resources
+
+**Example**:
+- Database queries don't compete with web requests for CPU
+- Application processing doesn't slow down web server response
+- Web traffic spikes don't impact database performance
+
+### 2. Scalability
+
+**Independent Scaling**:
+- Scale each tier independently based on demand
+- Add web servers during traffic spikes without touching database
+- Add application servers when business logic becomes bottleneck
+- Upgrade database server when data volume grows
+
+**Cost Efficiency**:
+- Only scale what needs scaling
+- Avoid overprovisioning underutilized components
+- Better resource utilization
+
+**Examples**:
+- Black Friday: Add more web and app servers temporarily
+- Data analytics: Upgrade database server permanently
+- API-heavy load: Add more application servers
+
+### 3. Reliability and Availability
+
+**Fault Isolation**:
+- Failure in web tier doesn't crash database
+- Application bugs don't take down web servers
+- Database maintenance doesn't require web server restart
+
+**Easier Maintenance**:
+- Update components independently
+- Rolling updates by tier
+- Reduced risk during deployments
+
+**Better Uptime**:
+- Maintenance windows don't require full system shutdown
+- Can have multiple servers in each tier for redundancy
+- Graceful degradation (web tier fails, but database still intact)
+
+### 4. Security
+
+**Network Segmentation**:
+```
+Internet → [DMZ: Web Servers] → [Private: App Servers] → [Restricted: Database Server]
+```
+
+**Layered Security**:
+- **Web Tier**: Public-facing, hardened for internet exposure
+- **App Tier**: Private network, no direct internet access
+- **Database Tier**: Most restricted, only accessible by app tier
+
+**Principle of Least Privilege**:
+- Web servers can't directly query database
+- Database not exposed to internet
+- Each tier has minimal necessary permissions
+
+**Attack Surface Reduction**:
+- Compromising web server doesn't give database access
+- Must breach multiple layers to reach sensitive data
+- Better intrusion detection (unusual cross-tier access)
+
+### 5. Development and Operations
+
+**Team Specialization**:
+- Web team manages web servers
+- Backend team manages app servers
+- DBA team manages database
+- Clear ownership and responsibilities
+
+**Deployment Flexibility**:
+- Deploy application code without touching web config
+- Update web server settings without app restart
+- Database migrations independent of app deployment
+
+**Debugging and Monitoring**:
+- Easier to identify which tier has issues
+- Specialized monitoring per tier
+- Clearer performance metrics
+
+**Technology Flexibility**:
+- Web tier: Could use Nginx, Apache, or mix
+- App tier: Could use multiple languages/frameworks
+- Database: Could use different databases for different needs
+
+### 6. Cost Management
+
+**Right-Sizing**:
+- Small instances for web tier (mostly I/O)
+- Medium CPU-optimized for app tier
+- Large memory/storage-optimized for database
+
+**Cloud Benefits**:
+- Auto-scale web tier during peak hours
+- Reserve instances for stable database tier
+- Spot instances for dev/test app servers
+
+---
+
+## Comparison: Before vs After
+
+### Before (Monolithic Servers)
+- 3 servers, each with web + app + database
+- All components compete for resources
+- Cannot scale components independently
+- Security: All components on same machines
+- Cost: Must scale entire server for one component
+
+### After (Split Components)
+- 5 specialized servers across 3 tiers
+- Each component optimized for its workload
+- Scale each tier independently
+- Security: Network segmentation between tiers
+- Cost: Scale only what needs scaling
+- Availability: Clustered load balancers eliminate SPOF
+
+---
+
+## Infrastructure Characteristics
+
+### High Availability
+- Clustered load balancers (no SPOF)
+- Multiple web servers
+- Multiple application servers
+- Database replication (Primary-Replica)
+
+### Scalability
+- Horizontal scaling in web tier
+- Horizontal scaling in app tier
+- Vertical scaling option for database
+- Independent tier scaling
+
+### Security
+- Network segmentation
+- DMZ for web tier
+- Private networks for app and database
+- Minimal attack surface per tier
+
+### Performance
+- Optimized hardware per workload
+- No resource contention
+- Dedicated resources per tier
+- Better overall throughput
+
+---
+
+## Use Cases
+
+This architecture is suitable for:
+- **High-Traffic Applications**: E-commerce, social media, SaaS platforms
+- **Enterprise Applications**: Require security, scalability, and reliability
+- **Mission-Critical Systems**: Cannot afford downtime
+- **Growing Applications**: Need to scale different components at different rates
+- **Regulated Industries**: Require network segmentation and security controls
+
+---
+
+## Summary
+
+The scale-up architecture achieves:
+
+**Eliminated SPOFs**:
+- Clustered load balancers
+- Multiple servers in each tier
+- Database replication
+
+**Optimized Performance**:
+- Specialized hardware per tier
+- No resource contention
+- Better resource utilization
+
+**Enhanced Security**:
+- Network segmentation
+- Layered defense
+- Minimal attack surface
+
+**Better Scalability**:
+- Independent tier scaling
+- Cost-effective growth
+- Right-sized resources
+
+This represents a production-ready, enterprise-grade infrastructure capable of handling high traffic, maintaining security, and scaling efficiently.
